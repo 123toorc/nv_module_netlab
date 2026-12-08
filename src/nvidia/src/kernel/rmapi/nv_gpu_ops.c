@@ -127,6 +127,7 @@
 #include <gpu/rpc/objrpc.h>
 #include <gpu/uvm/uvm.h>
 #include <os/os.h>
+#include "nvrm_registry.h"
 #include <resserv/rs_client.h>
 #include <rmapi/client.h>
 #include <rmapi/nv_gpu_ops.h>
@@ -3474,6 +3475,15 @@ static GMMU_APERTURE nvGpuOpsGetExternalAllocAperture(PMEMORY_DESCRIPTOR pMemDes
     }
 }
 
+static NvU32 nvGpuOpsGetSysmemNoSnoopMode(OBJGPU *pGpu)
+{
+    NvU32 data;
+
+    if (osReadRegistryDword(pGpu, NV_REG_STR_RM_SYSMEM_NOSNOOP, &data) != NV_OK)
+        return NV_REG_STR_RM_SYSMEM_NOSNOOP_DEFAULT;
+    return data;
+}
+
 static NvBool nvGpuOpsGetExternalAllocVolatility(PMEMORY_DESCRIPTOR pMemDesc,
                                                  GMMU_APERTURE aperture,
                                                  NvBool isIndirectPeerSupported,
@@ -3779,6 +3789,35 @@ nvGpuOpsBuildExternalAllocPtes
         memdescSetPteKindForGpu(pMemDesc, pMappingGpu, oldKind);
 
     aperture = nvGpuOpsGetExternalAllocAperture(pMemDesc, isIndirectPeerSupported, isPeerSupported);
+
+    //
+    // UVM external mappings (how CUDA maps cudaHostRegister memory when UVM
+    // owns the VA space) never go through dmaAllocMapping_GM107, so
+    // RmSysmemNoSnoop has to be applied here as well.
+    //
+    if ((aperture == GMMU_APERTURE_SYS_COH) &&
+        (memdescGetAddressSpace(pMemDesc) == ADDR_SYSMEM))
+    {
+        NvU32  nsMode     = nvGpuOpsGetSysmemNoSnoopMode(pMappingGpu);
+        NvBool bPeerIoMem = memdescGetFlag(memdescGetRootMemDesc(pMemDesc, NULL),
+                                           MEMDESC_FLAGS_PEER_IO_MEM);
+
+        if (((nsMode & NV_REG_STR_RM_SYSMEM_NOSNOOP_IO_MEM) && bPeerIoMem) ||
+            ((nsMode & NV_REG_STR_RM_SYSMEM_NOSNOOP_CLIENT_ALL) && (pMemory != NULL)))
+        {
+            aperture = GMMU_APERTURE_SYS_NONCOH;
+        }
+
+        if (nsMode & NV_REG_STR_RM_SYSMEM_NOSNOOP_LOG)
+        {
+            NV_PRINTF(LEVEL_ERROR,
+                      "RmSysmemNoSnoop: uvm map pa=0x%llx offset=0x%llx size=0x%llx "
+                      "peer_io_mem=%d client=%d aperture=%s\n",
+                      memdescGetPhysAddr(pMemDesc, AT_GPU, 0), offset, size,
+                      bPeerIoMem, (pMemory != NULL),
+                      (aperture == GMMU_APERTURE_SYS_COH) ? "SYS_COH" : "SYS_NONCOH");
+        }
+    }
 
     vol = nvGpuOpsGetExternalAllocVolatility(pMemDesc, aperture, isIndirectPeerSupported,
                                              pGpuExternalMappingInfo->cachingType);

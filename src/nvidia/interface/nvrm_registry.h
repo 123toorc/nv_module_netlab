@@ -1213,13 +1213,16 @@
 // Type DWORD (bitmask), default 0:
 //   0x1  map IoMemory sysmem (MEMDESC_FLAGS_PEER_IO_MEM) with SYSTEM_NON_COHERENT
 //        so TLPs carry No Snoop when PCIe DevCtl Enable No Snoop is set.
-//        Note: on UNIX, AllocOsDesc prefers PAGE_ARRAY when GUP succeeds; hole
-//        mmap via /dev/mem often never sets PEER_IO_MEM — use 0x2 for that case.
+//        /dev/mem (VM_IO|VM_PFNMAP) mappings fail GUP and take the IO_MEMORY
+//        path in AllocOsDesc, so they do get PEER_IO_MEM.
 //   0x2  force SYSTEM_NON_COHERENT for all client (CLI) sysmem GPU mappings,
 //        including when OS46 CACHE_SNOOP would otherwise pick SYS_COH. Use for
 //        hole/IoMemory when bit0 never fires. Broader than 0x1 — test carefully.
 //   0x10 log every client sysmem GPU mapping (PA, size, flags, aperture) at
-//        LEVEL_ERROR.
+//        LEVEL_ERROR: "RmSysmemNoSnoop: map" for RM (dmaAllocMapping) maps,
+//        "RmSysmemNoSnoop: uvm map" for UVM external maps (how CUDA maps
+//        cudaHostRegister memory when UVM is loaded).
+//   0x1/0x2 apply to both paths.
 //
 #define NV_REG_STR_RM_SYSMEM_NOSNOOP                        "RmSysmemNoSnoop"
 #define NV_REG_STR_RM_SYSMEM_NOSNOOP_DEFAULT                (0x0)
