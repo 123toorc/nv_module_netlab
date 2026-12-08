@@ -5064,6 +5064,44 @@ compile_test() {
             compile_check_conftest "$CODE" "NV_REGISTER_SHRINKER_HAS_FMT_ARG" "" "types"
         ;;
 
+        shrinker_v2_present)
+            #
+            # Determine if shrinker_alloc() returns struct shrinker_v2 *.
+            #
+            # openEuler OLK-6.6 keeps struct shrinker for kABI and backports
+            # the dynamic shrinker API (shrinker_alloc/register/free) on a
+            # separate struct shrinker_v2.
+            #
+            CODE="
+            #include <linux/mm.h>
+            #include <linux/shrinker.h>
+
+            int conftest_shrinker_v2_present(void) {
+                char a[__builtin_types_compatible_p(typeof(shrinker_alloc(0, \"x\")),
+                                                    struct shrinker_v2 *) ? 1 : -1];
+                return sizeof(a);
+            }"
+
+            compile_check_conftest "$CODE" "NV_SHRINKER_V2_PRESENT" "" "types"
+        ;;
+
+        shrinker_alloc_has_private_data)
+            #
+            # Determine if the shrinker returned by shrinker_alloc() has a
+            # private_data member (upstream struct shrinker since v6.7).
+            #
+            CODE="
+            #include <linux/mm.h>
+            #include <linux/shrinker.h>
+
+            void conftest_shrinker_alloc_has_private_data(void) {
+                typeof(shrinker_alloc(0, \"x\")) s = NULL;
+                s->private_data = NULL;
+            }"
+
+            compile_check_conftest "$CODE" "NV_SHRINKER_ALLOC_HAS_PRIVATE_DATA" "" "types"
+        ;;
+
         shrinker_alloc)
             # TODO:desc
             # Determine if the 'mode' pointer argument is const in

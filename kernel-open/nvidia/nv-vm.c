@@ -391,6 +391,12 @@ typedef struct
 
 #define NV_MEM_POOL_LIST_HEAD(list) list_first_entry_or_null(list, nv_page_pool_entry_t, list_node)
 
+#if defined(NV_SHRINKER_V2_PRESENT)
+typedef struct shrinker_v2 nv_shrinker_t;
+#else
+typedef struct shrinker nv_shrinker_t;
+#endif
+
 typedef struct nv_page_pool_t
 {
     struct list_head clean_list;
@@ -401,7 +407,7 @@ typedef struct nv_page_pool_t
     unsigned int order;
     unsigned long pages_owned;
     void *lock;
-    struct shrinker *shrinker;
+    nv_shrinker_t *shrinker;
 
 #ifndef NV_SHRINKER_ALLOC_PRESENT
     struct shrinker _shrinker;
@@ -411,9 +417,26 @@ typedef struct nv_page_pool_t
 nv_page_pool_t *sysmem_page_pools[MAX_NUMNODES][NV_MAX_PAGE_ORDER + 1];
 
 #ifdef NV_SHRINKER_ALLOC_PRESENT
-static nv_page_pool_t *nv_mem_pool_get_from_shrinker(struct shrinker *shrinker)
+static nv_page_pool_t *nv_mem_pool_get_from_shrinker(nv_shrinker_t *shrinker)
 {
+#if defined(NV_SHRINKER_ALLOC_HAS_PRIVATE_DATA)
     return shrinker->private_data;
+#else
+    int node;
+    unsigned int order;
+
+    for (node = 0; node < MAX_NUMNODES; node++)
+    {
+        for (order = 0; order <= NV_MAX_PAGE_ORDER; order++)
+        {
+            nv_page_pool_t *mem_pool = sysmem_page_pools[node][order];
+
+            if ((mem_pool != NULL) && (mem_pool->shrinker == shrinker))
+                return mem_pool;
+        }
+    }
+    return NULL;
+#endif
 }
 
 static void nv_mem_pool_shrinker_free(nv_page_pool_t *mem_pool)
@@ -424,19 +447,21 @@ static void nv_mem_pool_shrinker_free(nv_page_pool_t *mem_pool)
     }
 }
 
-static struct shrinker *nv_mem_pool_shrinker_alloc(nv_page_pool_t *mem_pool)
+static nv_shrinker_t *nv_mem_pool_shrinker_alloc(nv_page_pool_t *mem_pool)
 {
     return shrinker_alloc(SHRINKER_NUMA_AWARE, "nv-sysmem-alloc-node-%d-order-%u", mem_pool->node_id, mem_pool->order);
 }
 
-static void nv_mem_pool_shrinker_register(nv_page_pool_t *mem_pool, struct shrinker *shrinker)
+static void nv_mem_pool_shrinker_register(nv_page_pool_t *mem_pool, nv_shrinker_t *shrinker)
 {
+#if defined(NV_SHRINKER_ALLOC_HAS_PRIVATE_DATA)
      shrinker->private_data = mem_pool;
+#endif
      shrinker_register(shrinker);
 }
 #else
 
-static nv_page_pool_t *nv_mem_pool_get_from_shrinker(struct shrinker *shrinker)
+static nv_page_pool_t *nv_mem_pool_get_from_shrinker(nv_shrinker_t *shrinker)
 {
     return container_of(shrinker, nv_page_pool_t, _shrinker);
 }
@@ -449,12 +474,12 @@ static void nv_mem_pool_shrinker_free(nv_page_pool_t *mem_pool)
     }
 }
 
-static struct shrinker *nv_mem_pool_shrinker_alloc(nv_page_pool_t *mem_pool)
+static nv_shrinker_t *nv_mem_pool_shrinker_alloc(nv_page_pool_t *mem_pool)
 {
     return &mem_pool->_shrinker;
 }
 
-static void nv_mem_pool_shrinker_register(nv_page_pool_t *mem_pool, struct shrinker *shrinker)
+static void nv_mem_pool_shrinker_register(nv_page_pool_t *mem_pool, nv_shrinker_t *shrinker)
 {
     shrinker->flags |= SHRINKER_NUMA_AWARE;
     register_shrinker(shrinker
@@ -506,12 +531,15 @@ nv_mem_pool_free_page_list
 static unsigned long
 nv_mem_pool_shrinker_count
 (
-    struct shrinker *shrinker,
+    nv_shrinker_t *shrinker,
     struct shrink_control *sc
 )
 {
     nv_page_pool_t *mem_pool = nv_mem_pool_get_from_shrinker(shrinker);
     unsigned long pages_owned;
+
+    if (mem_pool == NULL)
+        return 0;
 
     if (sc->nid != mem_pool->node_id)
     {
@@ -539,7 +567,7 @@ done:
 static unsigned long
 nv_mem_pool_shrinker_scan
 (
-    struct shrinker *shrinker,
+    nv_shrinker_t *shrinker,
     struct shrink_control *sc
 )
 {
@@ -547,6 +575,9 @@ nv_mem_pool_shrinker_scan
     unsigned long pages_remaining;
     unsigned long pages_freed;
     struct list_head reclaim_list;
+
+    if (mem_pool == NULL)
+        return SHRINK_STOP;
 
     if (sc->nid != mem_pool->node_id)
         return SHRINK_STOP;
@@ -716,7 +747,7 @@ nv_mem_pool_destroy(nv_page_pool_t *mem_pool)
 
 static nv_page_pool_t* nv_mem_pool_init(int node_id, unsigned int order)
 {
-    struct shrinker *shrinker;
+    nv_shrinker_t *shrinker;
     nv_page_pool_t *mem_pool;
 
     NV_KZALLOC(mem_pool, sizeof(*mem_pool));
@@ -757,9 +788,9 @@ static nv_page_pool_t* nv_mem_pool_init(int node_id, unsigned int order)
      shrinker->scan_objects = nv_mem_pool_shrinker_scan;
      shrinker->seeks = 1;
 
+     mem_pool->shrinker = shrinker;
      nv_mem_pool_shrinker_register(mem_pool, shrinker);
 
-     mem_pool->shrinker = shrinker;
      return mem_pool;
 
 failed:
