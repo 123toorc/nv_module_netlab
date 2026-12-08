@@ -1209,6 +1209,18 @@
 #define NV_REG_STR_RM_RESTRICT_VA_RANGE_DEFAULT             (0x0)
 #define NV_REG_STR_RM_RESTRICT_VA_RANGE_ON                  (0x1)
 
+//
+// Type DWORD (bitmask), default 0:
+//   0x1  map IoMemory sysmem (MEMDESC_FLAGS_PEER_IO_MEM, cudaHostRegisterIoMemory)
+//        with the SYSTEM_NON_COHERENT GMMU aperture, so its TLPs carry No Snoop when
+//        PCIe DevCtl Enable No Snoop is set. Pinned RAM is never affected.
+//   0x10 log every client sysmem GPU mapping (PA, size, aperture) at LEVEL_ERROR.
+//
+#define NV_REG_STR_RM_SYSMEM_NOSNOOP                        "RmSysmemNoSnoop"
+#define NV_REG_STR_RM_SYSMEM_NOSNOOP_DEFAULT                (0x0)
+#define NV_REG_STR_RM_SYSMEM_NOSNOOP_IO_MEM                 (0x1)
+#define NV_REG_STR_RM_SYSMEM_NOSNOOP_LOG                    (0x10)
+
 #define NV_REG_STR_RESERVE_PTE_SYSMEM_MB                "RmReservePteSysmemMB"
 // Type DWORD:
 // Encoding -- Value = 0 -> Do not reserve sysmem for PTEs (default)

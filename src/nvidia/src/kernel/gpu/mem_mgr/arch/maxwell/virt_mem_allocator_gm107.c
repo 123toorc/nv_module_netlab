@@ -178,6 +178,16 @@ typedef struct VASINFO_MAXWELL
     VA_MANAGEMENT management; // Level of management.
 } VASINFO_MAXWELL, *PVASINFO_MAXWELL;
 
+static NvU32
+_dmaGetSysmemNoSnoopMode(OBJGPU *pGpu)
+{
+    NvU32 data;
+
+    if (osReadRegistryDword(pGpu, NV_REG_STR_RM_SYSMEM_NOSNOOP, &data) != NV_OK)
+        return NV_REG_STR_RM_SYSMEM_NOSNOOP_DEFAULT;
+    return data;
+}
+
 /*!
  * @brief Allocate virtual memory and map it to physical memory.
  *
@@ -1044,17 +1054,46 @@ dmaAllocMapping_GM107
                 SLI_LOOP_BREAK;
             }
 
-            if (memdescGetFlag(pAdjustedMemDesc, MEMDESC_FLAGS_ALLOC_SKED_REFLECTED))
             {
-                pLocals->aperture = NV_MMU_PTE_APERTURE_SYSTEM_NON_COHERENT_MEMORY;
-            }
-            else if (pLocals->cacheSnoop || memdescGetFlag(pAdjustedMemDesc, MEMDESC_FLAGS_MAP_SYSCOH_OVER_BAR1))
-            {
-                pLocals->aperture = NV_MMU_PTE_APERTURE_SYSTEM_COHERENT_MEMORY;
-            }
-            else
-            {
-                pLocals->aperture = NV_MMU_PTE_APERTURE_SYSTEM_NON_COHERENT_MEMORY;
+                NvU32 nsMode = _dmaGetSysmemNoSnoopMode(pGpu);
+                NvBool bPeerIoMem = memdescGetFlag(memdescGetRootMemDesc(pAdjustedMemDesc, NULL),
+                                                   MEMDESC_FLAGS_PEER_IO_MEM);
+
+                if (memdescGetFlag(pAdjustedMemDesc, MEMDESC_FLAGS_ALLOC_SKED_REFLECTED))
+                {
+                    pLocals->aperture = NV_MMU_PTE_APERTURE_SYSTEM_NON_COHERENT_MEMORY;
+                }
+                else if (pLocals->cacheSnoop || memdescGetFlag(pAdjustedMemDesc, MEMDESC_FLAGS_MAP_SYSCOH_OVER_BAR1))
+                {
+                    pLocals->aperture = NV_MMU_PTE_APERTURE_SYSTEM_COHERENT_MEMORY;
+                }
+                else
+                {
+                    pLocals->aperture = NV_MMU_PTE_APERTURE_SYSTEM_NON_COHERENT_MEMORY;
+                }
+
+                //
+                // IoMemory (cudaHostRegisterIoMemory) has no CPU cache to snoop, so
+                // SYSTEM_NON_COHERENT is always safe for it. The GPU then emits No Snoop
+                // on these TLPs if PCIe DevCtl Enable No Snoop is set.
+                //
+                if ((nsMode & NV_REG_STR_RM_SYSMEM_NOSNOOP_IO_MEM) && bPeerIoMem)
+                {
+                    pLocals->aperture = NV_MMU_PTE_APERTURE_SYSTEM_NON_COHERENT_MEMORY;
+                }
+
+                if ((nsMode & NV_REG_STR_RM_SYSMEM_NOSNOOP_LOG) && (pCliMapInfo != NULL))
+                {
+                    NV_PRINTF(LEVEL_ERROR,
+                              "RmSysmemNoSnoop: map pa=0x%llx size=0x%llx peer_io_mem=%d "
+                              "os46_cache_snoop=%d aperture=%s\n",
+                              memdescGetPhysAddr(pAdjustedMemDesc, AT_GPU, 0),
+                              memdescGetSize(pAdjustedMemDesc),
+                              bPeerIoMem,
+                              pLocals->cacheSnoop,
+                              (pLocals->aperture == NV_MMU_PTE_APERTURE_SYSTEM_COHERENT_MEMORY) ?
+                                  "SYS_COH" : "SYS_NONCOH");
+                }
             }
         }
 
