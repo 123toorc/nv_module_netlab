@@ -291,6 +291,16 @@ dmaIsDefaultGpuUncached_GM107
     }
 }
 
+static NvU32
+_dmaGetSysmemNoSnoopMode(OBJGPU *pGpu)
+{
+    NvU32 data;
+
+    if (osReadRegistryDword(pGpu, NV_REG_STR_RM_SYSMEM_NOSNOOP, &data) != NV_OK)
+        return NV_REG_STR_RM_SYSMEM_NOSNOOP_DEFAULT;
+    return data;
+}
+
 /*!
  * @brief Allocate virtual memory and map it to physical memory.
  *
@@ -1280,6 +1290,10 @@ dmaAllocMapping_GM107
             //
             else
             {
+                NvU32 nsMode = _dmaGetSysmemNoSnoopMode(pGpu);
+                NvBool bPeerIoMem = memdescGetFlag(memdescGetRootMemDesc(pAdjustedMemDesc, NULL),
+                                                   MEMDESC_FLAGS_PEER_IO_MEM);
+
                 if (pLocals->cpuCacheSnoop)
                 {
                     pLocals->aperture = GMMU_APERTURE_SYS_COH;
@@ -1287,6 +1301,29 @@ dmaAllocMapping_GM107
                 else
                 {
                     pLocals->aperture = GMMU_APERTURE_SYS_NONCOH;
+                }
+
+                //
+                // IoMemory (cudaHostRegisterIoMemory) has no CPU cache to snoop, so
+                // SYS_NONCOH is always safe for it. The GPU then emits No Snoop on
+                // these TLPs if PCIe DevCtl Enable No Snoop is set.
+                //
+                if ((nsMode & NV_REG_STR_RM_SYSMEM_NOSNOOP_IO_MEM) && bPeerIoMem)
+                {
+                    pLocals->aperture = GMMU_APERTURE_SYS_NONCOH;
+                }
+
+                if ((nsMode & NV_REG_STR_RM_SYSMEM_NOSNOOP_LOG) && (pCliMapInfo != NULL))
+                {
+                    NV_PRINTF(LEVEL_ERROR,
+                              "RmSysmemNoSnoop: map pa=0x%llx size=0x%llx peer_io_mem=%d "
+                              "cpu_snoop_desc=%d os46_cache_snoop=%d aperture=%s\n",
+                              memdescGetPhysAddr(pAdjustedMemDesc, AT_GPU, 0),
+                              memdescGetSize(pAdjustedMemDesc),
+                              bPeerIoMem, memdescGetCpuCacheSnoop(pAdjustedMemDesc),
+                              FLD_TEST_DRF(OS46, _FLAGS, _CACHE_SNOOP, _ENABLE, flags),
+                              (pLocals->aperture == GMMU_APERTURE_SYS_COH) ?
+                                  "SYS_COH" : "SYS_NONCOH");
                 }
             }
         }
