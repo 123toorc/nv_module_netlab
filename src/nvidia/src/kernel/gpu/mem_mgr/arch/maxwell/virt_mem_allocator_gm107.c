@@ -1055,9 +1055,22 @@ dmaAllocMapping_GM107
             }
 
             {
+                MEMORY_DESCRIPTOR *pRootForNs =
+                    memdescGetRootMemDesc(pAdjustedMemDesc, NULL);
                 NvU32 nsMode = _dmaGetSysmemNoSnoopMode(pGpu);
-                NvBool bPeerIoMem = memdescGetFlag(memdescGetRootMemDesc(pAdjustedMemDesc, NULL),
-                                                   MEMDESC_FLAGS_PEER_IO_MEM);
+                //
+                // PEER_IO_MEM is set only in osCreateOsDescriptorFromIoMemory.
+                // UNIX AllocOsDesc (escape.c) tries GUP first and uses PAGE_ARRAY
+                // when it succeeds, so hole IoMemory often never gets this flag.
+                // Check both root and the adjusted desc.
+                //
+                NvBool bPeerIoMem =
+                    memdescGetFlag(pRootForNs, MEMDESC_FLAGS_PEER_IO_MEM) ||
+                    memdescGetFlag(pAdjustedMemDesc, MEMDESC_FLAGS_PEER_IO_MEM);
+                NvBool bExtPageArray =
+                    memdescGetFlag(pRootForNs, MEMDESC_FLAGS_EXT_PAGE_ARRAY_MEM) ||
+                    memdescGetFlag(pAdjustedMemDesc, MEMDESC_FLAGS_EXT_PAGE_ARRAY_MEM);
+                NvU32 cpuCacheAttr = memdescGetCpuCacheAttrib(pRootForNs);
 
                 if (memdescGetFlag(pAdjustedMemDesc, MEMDESC_FLAGS_ALLOC_SKED_REFLECTED))
                 {
@@ -1073,11 +1086,14 @@ dmaAllocMapping_GM107
                 }
 
                 //
-                // IoMemory (cudaHostRegisterIoMemory) has no CPU cache to snoop, so
-                // SYSTEM_NON_COHERENT is always safe for it. The GPU then emits No Snoop
-                // on these TLPs if PCIe DevCtl Enable No Snoop is set.
+                // 0x1: genuine IoMemory (PEER_IO_MEM). No CPU cache to snoop.
+                // 0x2: all client sysmem maps — needed when CACHE_SNOOP=1 would
+                //      pick SYS_COH but PEER_IO_MEM was never set (common on 575
+                //      for /dev/mem hole via PAGE_ARRAY).
                 //
-                if ((nsMode & NV_REG_STR_RM_SYSMEM_NOSNOOP_IO_MEM) && bPeerIoMem)
+                if (((nsMode & NV_REG_STR_RM_SYSMEM_NOSNOOP_IO_MEM) && bPeerIoMem) ||
+                    ((nsMode & NV_REG_STR_RM_SYSMEM_NOSNOOP_CLIENT_ALL) &&
+                     (pCliMapInfo != NULL)))
                 {
                     pLocals->aperture = NV_MMU_PTE_APERTURE_SYSTEM_NON_COHERENT_MEMORY;
                 }
@@ -1086,10 +1102,13 @@ dmaAllocMapping_GM107
                 {
                     NV_PRINTF(LEVEL_ERROR,
                               "RmSysmemNoSnoop: map pa=0x%llx size=0x%llx peer_io_mem=%d "
-                              "os46_cache_snoop=%d aperture=%s\n",
+                              "ext_page_array=%d cpu_cache=%u os46_cache_snoop=%d "
+                              "aperture=%s\n",
                               memdescGetPhysAddr(pAdjustedMemDesc, AT_GPU, 0),
                               memdescGetSize(pAdjustedMemDesc),
                               bPeerIoMem,
+                              bExtPageArray,
+                              cpuCacheAttr,
                               pLocals->cacheSnoop,
                               (pLocals->aperture == NV_MMU_PTE_APERTURE_SYSTEM_COHERENT_MEMORY) ?
                                   "SYS_COH" : "SYS_NONCOH");
